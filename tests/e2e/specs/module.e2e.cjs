@@ -3,11 +3,30 @@
 // paths too: decline, auto-decline, cancellation fees, rejected payments, damage and disputes.
 const assert = require('assert');
 const a = require('../support/actions.cjs');
-const { fixtures, freshSession, loginAs, asAdmin } = require('../support/session.cjs');
+const { fixtures, freshSession, loginAs, asAdmin, passwordFor } = require('../support/session.cjs');
 const LoginPage = require('../pages/LoginPage.cjs');
+const L = require('../support/listing-form.cjs');
 
 let fx;
 const reviewBox = () => $('textarea[id^="payment-review-"]');
+// Payment references must be unique on the site, so each run adds its own tag (hosted runs).
+const ref = (n) => `MOD-PAY-${n}${fx.prefix ? `-${fx.prefix}` : ''}`;
+
+// Admin dashboard user directory: searches the account by email and toggles its suspension.
+async function suspensionToggle(user) {
+  const search = await $('input[type="search"][wire\\:model\\.live\\.debounce\\.350ms="search"]');
+  await search.waitForExist({ timeout: 15000 });
+  await search.scrollIntoView({ block: 'center' });
+  await search.setValue(user.email);
+  await browser.pause(2000);
+  const id = user.id || await browser.waitUntil(() => browser.execute((email) => {
+    const btn = Array.from(document.querySelectorAll('[wire\\:click^="toggleSuspension("]'))
+      .find((el) => (el.closest('tr, li, article, [wire\\:key]') || el.parentElement).innerText.includes(email));
+    return btn ? Number(btn.getAttribute('wire:click').match(/\((\d+)\)/)[1]) : false;
+  }, user.email), { timeout: 15000, timeoutMsg: `${user.email} not found in the user directory` });
+  await a.clickWire(`toggleSuspension(${id})`);
+  await browser.pause(1500);
+}
 
 describe('Module tests', () => {
   before(() => {
@@ -18,32 +37,38 @@ describe('Module tests', () => {
     it('IT-01 owner edits a listing price and the new price is public (FR-07)', async () => {
       await loginAs(fx.users.owner.email, 'owner');
       await browser.url(`/owner/listings/${fx.listings.ladder.id}/edit`);
+      // Edit wizard: open the pricing step, change the rate, then continue to Review and save.
+      await L.goTo(3);
       await a.type('#price_per_day', '275');
       await browser.pause(1200);
-      await a.submitWireForm('save');
+      await L.next();
+      await L.waitStep(4);
+      await L.next();
+      await L.waitStep(5);
+      await L.next();
       await a.waitForText('Listing updated.');
       await browser.url(`/listings/${fx.listings.ladder.id}`);
       await a.waitForText('₱275.00');
     });
 
     it('IT-02 owner pauses a listing and it disappears from the marketplace (FR-07, FR-08)', async () => {
-      await browser.url('/owner/listings');
+      await L.openMyListing(fx.listings.ladder.name);
       await a.clickWire(`deactivate(${fx.listings.ladder.id})`);
       await browser.pause(1500);
       await freshSession();
       await browser.url('/listings');
-      await a.type('input[aria-label="Search items"]', fx.listings.ladder.name);
+      await a.type('input[wire\\:model\\.live\\.debounce\\.400ms="keyword"]', fx.listings.ladder.name);
       await a.waitForText('No listings match your filters');
     });
 
     it('IT-03 owner reactivates the listing and it is public again (FR-07, FR-08)', async () => {
       await loginAs(fx.users.owner.email, 'owner');
-      await browser.url('/owner/listings');
+      await L.openMyListing(fx.listings.ladder.name);
       await a.clickWire(`reactivate(${fx.listings.ladder.id})`);
       await browser.pause(1500);
       await freshSession();
       await browser.url('/listings');
-      await a.type('input[aria-label="Search items"]', fx.listings.ladder.name);
+      await a.type('input[wire\\:model\\.live\\.debounce\\.400ms="keyword"]', fx.listings.ladder.name);
       await a.waitForText(fx.listings.ladder.name);
     });
   });
@@ -78,6 +103,8 @@ describe('Module tests', () => {
     });
 
     it('IT-07 renter cancels their own pending request (FR-34)', async () => {
+      await loginAs(fx.users.renter2.email, 'renter');
+      await browser.url('/renter/rental-requests?filter=requested');
       await a.clickWire(`startCancelling(${fx.requests.reqCancel})`);
       await a.type(`#cancellation-reason-${fx.requests.reqCancel}`, 'QA: plans changed.');
       await a.scrollClick(`form[wire\\:submit="cancel(${fx.requests.reqCancel})"] button[type="submit"]`);
@@ -116,7 +143,7 @@ describe('Module tests', () => {
       await loginAs(fx.users.renter.email, 'renter');
       await browser.url(`/renter/rentals/${fx.rentals.pay}`);
       await a.waitForText('GCash');
-      await a.type('#payment-reference', 'MOD-PAY-1');
+      await a.type('#payment-reference', ref(1));
       await a.upload('#payment-proof');
       await browser.pause(2000);
       await a.submitWireForm('submitPaymentProof');
@@ -139,7 +166,7 @@ describe('Module tests', () => {
       await loginAs(fx.users.renter.email, 'renter');
       await browser.url(`/renter/rentals/${fx.rentals.pay}`);
       await a.waitForText('QA: receipt is blurry');
-      await a.type('#payment-reference', 'MOD-PAY-2');
+      await a.type('#payment-reference', ref(2));
       await a.upload('#payment-proof');
       await browser.pause(2000);
       await a.submitWireForm('submitPaymentProof');
@@ -173,7 +200,7 @@ describe('Module tests', () => {
         assert.ok(!(await receipt.isDisplayed()));
         await a.scrollClick('[aria-controls="rental-receipt"]');
         await receipt.waitForDisplayed();
-        assert.ok((await receipt.getText()).includes('MOD-PAY-2'));
+        assert.ok((await receipt.getText()).includes(ref(2)));
         await a.scrollClick('[aria-label="Close receipt"]');
         await receipt.waitForDisplayed({ reverse: true });
       }
@@ -326,17 +353,17 @@ describe('Module tests', () => {
       await a.waitForText(reason);
       await freshSession();
       await browser.url('/listings');
-      await a.type('input[aria-label="Search items"]', fx.listings.suspicious.name);
+      await a.type('input[wire\\:model\\.live\\.debounce\\.400ms="keyword"]', fx.listings.suspicious.name);
       await a.waitForText('No listings match your filters');
     });
 
     it('IT-28 admin suspends an account and that user can no longer log in (FR-26)', async () => {
       await asAdmin();
       await browser.url('/admin/dashboard');
-      await a.clickWire(`toggleSuspension(${fx.users.suspend.id})`);
+      await suspensionToggle(fx.users.suspend);
       await a.waitForText('Suspended');
       await LoginPage.open();
-      await LoginPage.loginAs(fx.users.suspend.email, 'password');
+      await LoginPage.loginAs(fx.users.suspend.email, passwordFor(fx.users.suspend.email));
       await a.waitForText('Your account has been suspended.');
     });
   });

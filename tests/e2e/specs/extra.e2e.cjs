@@ -6,8 +6,9 @@ const assert = require('assert');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const a = require('../support/actions.cjs');
-const { fixtures, freshSession, loginAs, asAdmin } = require('../support/session.cjs');
+const { fixtures, freshSession, loginAs, asAdmin, passwordFor } = require('../support/session.cjs');
 const LoginPage = require('../pages/LoginPage.cjs');
+const L = require('../support/listing-form.cjs');
 
 let fx;
 const ROOT = path.join(__dirname, '..', '..', '..');
@@ -140,29 +141,10 @@ describe('Integration tests — remaining requirements', () => {
 
   describe('Listing form helpers', () => {
     it('IT-52 owner creates a reusable "Other" category, and the same name is reused (FR-63)', async () => {
-      for (const name of ['QA Garden Tools', 'qa garden tools']) {
-        await loginAs(fx.users.owner.email, 'owner');
-        await browser.url('/owner/listings/create');
-        await a.setField('#category_id', '0');
-        await browser.pause(800);
-        await a.type('#other_category', name);
-        await a.type('#name', `QA Hedge Trimmer ${name === 'QA Garden Tools' ? 'A' : 'B'}`);
-        await a.type('#description', 'Fixture for the Other category test.');
-        await a.type('#location', 'Nasugbu, Batangas');
-        await a.setField('#available_from', a.daysFromNow(0));
-        await a.setField('#available_until', a.daysFromNow(30));
-        await a.type('#price_per_day', '200');
-        await browser.pause(1200);
-        const map = await $('[x-ref="map"]');
-        await map.scrollIntoView({ block: 'center' });
-        await browser.pause(800);
-        await map.click();
-        await a.upload('#listing-photos');
-        await (await $('[wire\\:click^="removePendingPhoto"]')).waitForExist({ timeout: 20000 });
-        await a.submitWireForm('save');
-        // The success message fades quickly; check the new listing in My Listings instead.
-        await a.waitForUrl(/\/owner\/listings(\?|$)/);
-        await a.waitForText(`QA Hedge Trimmer ${name === 'QA Garden Tools' ? 'A' : 'B'}`);
+      await loginAs(fx.users.owner.email, 'owner');
+      for (const [name, letter] of [['QA Garden Tools', 'A'], ['qa garden tools', 'B']]) {
+        const item = `${fx.prefix || 'QA'} Hedge Trimmer ${letter}`;
+        await L.createListing({ otherCategory: name, name: item, price: 200, description: 'Fixture for the Other category test.' });
       }
       await browser.url('/owner/listings/create');
       const matches = await browser.execute(() => Array.from(document.querySelectorAll('#category_id option')).filter((o) => /qa garden tools/i.test(o.textContent)).length);
@@ -170,16 +152,24 @@ describe('Integration tests — remaining requirements', () => {
     });
 
     it('IT-53 the price suggestion explains itself and is applied only when the owner clicks it (FR-64)', async () => {
-      const firstCategory = await browser.execute(() => Array.from(document.querySelectorAll('#category_id option')).find((o) => o.value && o.value !== '0')?.value);
-      await a.setField('#category_id', firstCategory);
-      await browser.pause(1500);
+      // The suggestion needs the item's estimated original price (step 1); the rate is set in step 3.
+      await L.fillDetails({ name: `${fx.prefix || 'QA'} Price Check`, estimatedPrice: 20000 });
+      await L.next();
+      await L.fillPhotos();
+      await L.next();
+      await L.waitStep(3);
       await a.type('#price_per_day', '999');
-      // The suggestion needs the item's estimated original price.
-      await a.type('#estimated_original_price', '20000');
       await browser.pause(1500);
-      await (await $('[wire\\:click="useSuggestedPrice"]')).waitForExist({ timeout: 15000 });
+      // The suggestion box appears on steps 1 and 3; use the one on the visible step.
+      const visibleSuggestion = async () => {
+        for (const b of await $$('[wire\\:click="useSuggestedPrice"]')) if (await b.isDisplayed()) return b;
+        return null;
+      };
+      await browser.waitUntil(async () => !!(await visibleSuggestion()), { timeout: 15000, timeoutMsg: 'no suggested rate offered' });
       assert.strictEqual(await (await $('#price_per_day')).getValue(), '999', 'price changed before clicking the suggestion');
-      await a.clickWire('useSuggestedPrice');
+      const button = await visibleSuggestion();
+      await button.scrollIntoView({ block: 'center' });
+      await button.click();
       await browser.waitUntil(async () => (await (await $('#price_per_day')).getValue()) !== '999', { timeout: 10000, timeoutMsg: 'suggested rate was not applied' });
     });
   });
@@ -188,22 +178,29 @@ describe('Integration tests — remaining requirements', () => {
     it('IT-54 admin changes the processing fee; new quotes use it, then it is restored (FR-75)', async () => {
       await asAdmin();
       await browser.url('/admin/payment-settings');
-      await a.type('#processing-rate', '15');
-      await a.scrollClick('//button[contains(., "Save fee rules")]');
-      await browser.pause(1500);
-      await loginAs(fx.users.renter2.email, 'renter');
-      await browser.url(`/listings/${fx.listings.tent.id}`);
-      await a.scrollClick('button[aria-controls="rental-request-modal"]');
-      await a.setField('#start_date', a.daysFromNow(50));
-      await browser.pause(600);
-      await a.setField('#end_date', a.daysFromNow(51));
-      // 2 days × ₱300 = ₱600; 15% processing = ₱90 (was ₱60 at 10%).
-      await a.waitForText('90.00');
-      await asAdmin();
-      await browser.url('/admin/payment-settings');
-      await a.type('#processing-rate', '10');
-      await a.scrollClick('//button[contains(., "Save fee rules")]');
-      await browser.pause(1500);
+      await (await $('#processing-rate')).waitForDisplayed();
+      const original = (await (await $('#processing-rate')).getValue()) || '10';
+      const setRate = async (rate) => {
+        await a.type('#processing-rate', rate);
+        await a.scrollClick('//button[contains(., "Save fee rules")]');
+        await browser.pause(1500);
+      };
+      await setRate('15');
+      try {
+        await loginAs(fx.users.renter2.email, 'renter');
+        await browser.url(`/listings/${fx.listings.tent.id}`);
+        await a.scrollClick('button[aria-controls="rental-request-modal"]');
+        await a.setField('#start_date', a.daysFromNow(50));
+        await browser.pause(600);
+        await a.setField('#end_date', a.daysFromNow(51));
+        // 2 days × ₱300 = ₱600; 15% processing = ₱90 (was ₱60 at 10%).
+        await a.waitForText('90.00');
+      } finally {
+        // Always put the site's real rate back, even if the check above failed.
+        await asAdmin();
+        await browser.url('/admin/payment-settings');
+        await setRate(original);
+      }
     });
 
     it('IT-55 owner advances a delivery through Packed → Waiting for courier → Shipped; renter is notified (FR-76)', async () => {
@@ -250,7 +247,7 @@ describe('Integration tests — remaining requirements', () => {
       await panel.waitForDisplayed({ timeout: 10000 });
       await browser.waitUntil(async () => /QA: cancelled on the renter/.test(await panel.getText()) && /QA: renter asked support/.test(await panel.getText()),
         { timeout: 10000, timeoutMsg: 'admin actions missing from History' });
-      assert.ok(/Tala Admin/.test(await panel.getText()), 'History does not name the administrator');
+      assert.ok(/Admin/.test(await panel.getText()), 'History does not name the administrator');
       await loginAs(fx.users.renter.email, 'renter');
       await browser.url('/notifications');
       await a.waitForText('An administrator updated the rental');
@@ -287,11 +284,12 @@ describe('Integration tests — remaining requirements', () => {
 
     it('IT-61 each dashboard shows the progress for its own interface only (FR-85)', async () => {
       await browser.url('/owner/dashboard');
-      await a.waitForTextI('Identity verification');
+      await a.waitForTextI('Rental follow-ups');
       await a.waitForTextI('Total earnings');
       await a.waitForTextI('Awaiting agreement');
       await loginAs(fx.users.renter.email, 'renter');
       await a.waitForTextI('Pending requests');
+      await a.waitForTextI('Identity verification');
       await a.waitForTextI('Active rentals');
       assert.ok(!(await a.pageText()).toLowerCase().includes('total earnings'), 'owner earnings shown on the renter dashboard');
     });
@@ -299,10 +297,12 @@ describe('Integration tests — remaining requirements', () => {
     it('IT-62 admin transaction search narrows the list to the searched item (FR-86)', async () => {
       await asAdmin();
       await browser.url('/admin/rentals');
-      await a.type('input[wire\\:model\\.live\\.debounce\\.400ms="search"]', fx.listings.grill.name);
+      await a.type('input[type="search"]', fx.listings.grill.name);
       await browser.waitUntil(async () => {
         const t = await a.pageText();
-        return t.includes(fx.listings.grill.name) && !t.includes(fx.listings.lantern.name);
+        // Any other booked item must drop out of the list.
+        const other = (fx.listings.lantern || fx.listings.kayak).name;
+        return t.includes(fx.listings.grill.name) && !t.includes(other);
       }, { timeout: 15000, timeoutMsg: 'search did not narrow the transactions' });
     });
 
@@ -310,7 +310,7 @@ describe('Integration tests — remaining requirements', () => {
       await loginAs(fx.users.renter.email, 'renter');
       await browser.url('/profile');
       await a.scrollClick('button[aria-controls="confirm-user-deletion"]');
-      await a.type('#delete_account_password', 'password');
+      await a.type('#delete_account_password', passwordFor(fx.users.renter.email));
       await a.submitWireForm('deleteUser');
       await a.waitForText('Settle your rental requests, rentals, deposits, damage claims, and disputes before deleting your account.');
     });

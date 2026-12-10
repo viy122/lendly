@@ -2,8 +2,9 @@
 // including its validation and error states. Uses the fixture data from tests/e2e/fixtures/seed.php.
 const assert = require('assert');
 const a = require('../support/actions.cjs');
-const { fixtures, freshSession, loginAs } = require('../support/session.cjs');
+const { fixtures, freshSession, loginAs, passwordFor } = require('../support/session.cjs');
 const LoginPage = require('../pages/LoginPage.cjs');
+const L = require('../support/listing-form.cjs');
 
 describe('Component tests', () => {
   let fx;
@@ -28,7 +29,7 @@ describe('Component tests', () => {
 
     it('UT-03 Owner/Renter picker can be closed and returns to the login form (FR-03)', async () => {
       await LoginPage.open();
-      await LoginPage.loginAs(fx.users.owner.email, 'password');
+      await LoginPage.loginAs(fx.users.owner.email, passwordFor(fx.users.owner.email));
       await (await $('[wire\\:click="chooseInterface(\'owner\')"]')).waitForDisplayed();
       await a.scrollClick('button[wire\\:click="cancelInterfaceSelection"]');
       await (await $('[wire\\:click="chooseInterface(\'owner\')"]')).waitForDisplayed({ reverse: true });
@@ -118,20 +119,20 @@ describe('Component tests', () => {
     it('UT-08 search with no matches shows the empty state (FR-09)', async () => {
       await freshSession();
       await browser.url('/listings');
-      await a.type('input[aria-label="Search items"]', 'zzqx-no-such-item');
+      await a.type('input[wire\\:model\\.live\\.debounce\\.400ms="keyword"]', 'zzqx-no-such-item');
       await a.waitForText('No listings match your filters');
     });
 
     it('UT-09 max price filter hides items above the price (FR-09)', async () => {
       await browser.url('/listings');
-      await a.type('input[aria-label="Search items"]', 'FX Cam');
+      await a.type('input[wire\\:model\\.live\\.debounce\\.400ms="keyword"]', `${fx.prefix || 'FX'} Cam`);
       await a.waitForText(fx.listings.drone.name);
       await a.scrollClick('button[aria-controls="listing-filters"]');
       await a.type('input[wire\\:model\\.live\\.debounce\\.400ms="maxPrice"]', '400');
       await browser.waitUntil(async () => !(await a.pageText()).includes(fx.listings.drone.name), {
         timeout: 15000, timeoutMsg: '₱1,500 drone still shown with max ₱400',
       });
-      await a.type('input[aria-label="Search items"]', 'FX Camping');
+      await a.type('input[wire\\:model\\.live\\.debounce\\.400ms="keyword"]', `${fx.prefix || 'FX'} Camping`);
       await a.waitForText(fx.listings.tent.name);
     });
 
@@ -145,42 +146,53 @@ describe('Component tests', () => {
   });
 
   describe('Listing form', () => {
+    // The form is a 5-step wizard; each step blocks Continue until its required fields are valid.
     it('UT-11 listing form lists every missing required field (FR-05)', async () => {
       await loginAs(fx.users.owner.email, 'owner');
       await browser.url('/owner/listings/create');
-      await a.setField('#available_from', a.daysFromNow(0));
-      await a.setField('#available_until', a.daysFromNow(30));
-      await a.submitWireForm('save');
-      for (const msg of ['Category is required.', 'Location is required.', 'Place a pin on the map for your item.', 'Add at least one photo of your item.']) {
-        await a.waitForText(msg);
-      }
+      await L.waitStep(1);
+      await L.next();
+      await a.waitForText('Category is required.');
+      await L.fillDetails({ name: 'QA Validation Item' });
+      await L.next();
+      await L.waitStep(2);
+      await L.next();
+      await a.waitForText('Add at least one photo of your item.');
+      await L.fillPhotos();
+      await L.next();
+      await L.fillPricing({ price: 300 });
+      await L.next();
+      await L.waitStep(4);
+      await L.next();
+      for (const msg of ['Location is required.', 'Place a pin on the map for your item.']) await a.waitForText(msg);
     });
 
     it('UT-12 listing form rejects a ₱0 rental price (FR-05)', async () => {
-      await browser.url('/owner/listings/create');
-      await a.setField('#available_from', a.daysFromNow(0));
-      await a.setField('#available_until', a.daysFromNow(30));
+      await L.goTo(3);
       await a.type('#price_per_day', '0');
-      // price_per_day syncs after a 500 ms debounce; let it land before submitting.
+      // price_per_day syncs after a 500 ms debounce; let it land before continuing.
       await browser.pause(1200);
-      await a.submitWireForm('save');
+      await L.next();
       await a.waitForText('Rental price must be greater than ₱0.');
     });
 
     it('UT-13 clicking the map sets the required pin (FR-47)', async () => {
-      await browser.url('/owner/listings/create');
-      await a.setField('#available_from', a.daysFromNow(0));
-      await a.setField('#available_until', a.daysFromNow(30));
+      await a.type('#price_per_day', '300');
+      await browser.pause(1200);
+      await L.next();
+      await L.waitStep(4);
       const map = await $('[x-ref="map"]');
       await map.scrollIntoView({ block: 'center' });
-      await browser.pause(1000);
+      await browser.pause(1200);
       await map.click();
       await browser.waitUntil(
         () => browser.execute(() => window.Livewire.all().some((c) => c.$wire.latitude !== null && c.$wire.latitude !== undefined)),
         { timeout: 10000, timeoutMsg: 'map click did not set a latitude' }
       );
-      await a.submitWireForm('save');
-      await a.waitForText('Category is required.');
+      // With the pin placed (and a location), the step is accepted and the Review step opens.
+      await a.type('#location', 'Nasugbu, Batangas');
+      await L.next();
+      await L.waitStep(5);
       assert.ok(!(await a.pageText()).includes('Place a pin on the map for your item.'), 'pin error still shown after clicking the map');
     });
   });
@@ -235,7 +247,9 @@ describe('Component tests', () => {
   describe('Notification bell', () => {
     it('UT-18 bell opens the notification list and can mark all as read (FR-87)', async () => {
       await a.scrollClick('button[aria-label="Open notifications"]');
-      await a.waitForText('Booking confirmed');
+      // The bell lists the latest few notifications; any of the renter's booking events counts.
+      await browser.waitUntil(async () => /Booking confirmed|Payment confirmed|Rental is now active|Payment proof/.test(await a.pageText()),
+        { timeout: 15000, timeoutMsg: 'the bell list shows no booking notifications' });
       await a.clickWire('markAllAsRead');
       await browser.pause(1000);
       await a.assertNoServerError();

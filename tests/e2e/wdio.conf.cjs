@@ -7,12 +7,15 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
+
+let recorder;
 
 const braveBinary = process.env.BRAVE_BINARY || process.env.CHROME_BINARY || undefined;
 const baseUrl = process.env.E2E_BASE_URL || 'http://127.0.0.1:8000';
 const headless = process.env.E2E_HEADLESS === '1';
-const ARTIFACTS = path.join(__dirname, 'artifacts');
+// E2E_ARTIFACTS lets another suite (the hosted one) keep its own results and screenshots.
+const ARTIFACTS = process.env.E2E_ARTIFACTS || path.join(__dirname, 'artifacts');
 const SCREENS = path.join(ARTIFACTS, 'screens');
 const RESULTS = path.join(ARTIFACTS, 'results.jsonl');
 const CAPTURE = path.join(__dirname, 'support', 'capture-screen.ps1');
@@ -64,6 +67,23 @@ exports.config = {
     fs.rmSync(SCREENS, { recursive: true, force: true });
     fs.mkdirSync(SCREENS, { recursive: true });
     fs.rmSync(RESULTS, { force: true });
+    // E2E_RECORD=<file.mp4> records the whole screen (taskbar clock included) for the entire run.
+    if (process.env.E2E_RECORD) {
+      recorder = spawn(process.env.E2E_FFMPEG || 'ffmpeg', [
+        '-y', '-hide_banner', '-loglevel', 'error', '-f', 'gdigrab', '-framerate', '8', '-i', 'desktop',
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '30', '-pix_fmt', 'yuv420p', process.env.E2E_RECORD,
+      ], { stdio: ['pipe', 'ignore', 'inherit'] });
+    }
+  },
+
+  onComplete() {
+    if (!recorder) return undefined;
+    // "q" tells ffmpeg to finish the file cleanly.
+    return new Promise((resolve) => {
+      recorder.on('exit', resolve);
+      recorder.stdin.write('q');
+      setTimeout(() => { recorder.kill(); resolve(); }, 30000);
+    });
   },
 
   async before() {

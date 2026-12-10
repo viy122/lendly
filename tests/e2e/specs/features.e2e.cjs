@@ -8,6 +8,7 @@ const { execFileSync } = require('child_process');
 const a = require('../support/actions.cjs');
 const { fixtures, freshSession, loginAs, asAdmin } = require('../support/session.cjs');
 const LoginPage = require('../pages/LoginPage.cjs');
+const L = require('../support/listing-form.cjs');
 
 let fx;
 const NEW_PASSWORD = 'Qa-Reset!2026';
@@ -73,35 +74,17 @@ describe('Integration tests — Requirements v2 processes', () => {
     it('IT-32 a member without approved ID cannot publish a listing (FR-61)', async () => {
       await loginLoose(fx.users.newbie.email, 'owner');
       await browser.url('/owner/listings/create');
-      const firstCategory = await browser.execute(() => {
-        const opt = Array.from(document.querySelectorAll('#category_id option')).find((o) => o.value && o.value !== 'other');
-        return opt && opt.value;
-      });
-      await a.setField('#category_id', firstCategory);
-      await browser.pause(1200);
-      await a.type('#name', 'QA Newbie Item');
-      await a.type('#description', 'Should be blocked until the ID review is approved.');
-      await a.submitWireForm('submitStep');
-      await (await $('#listing-photos')).waitForDisplayed({ timeout: 15000 });
-      await a.upload('#listing-photos');
-      await (await $('[wire\\:click^="removePendingPhoto"]')).waitForExist({ timeout: 20000 });
-      await a.submitWireForm('submitStep');
-      await (await $('#price_per_day')).waitForDisplayed({ timeout: 15000 });
-      await a.setField('#available_from', a.daysFromNow(0));
-      await a.setField('#available_until', a.daysFromNow(30));
-      await a.type('#price_per_day', '300');
-      // Let the 500 ms live model debounce finish before advancing the wizard.
-      await browser.pause(800);
-      await a.submitWireForm('submitStep');
-      await (await $('#location')).waitForDisplayed({ timeout: 15000 });
-      const map = await $('[x-ref="map"]');
-      await map.scrollIntoView({ block: 'center' });
-      await browser.pause(800);
-      await map.click();
-      await a.type('#location', 'Nasugbu, Batangas');
-      await a.submitWireForm('submitStep');
-      await a.waitForText('Review Your Listing');
-      await a.submitWireForm('submitStep');
+      // Fill every wizard step; publishing on the Review step must be refused.
+      await L.fillDetails({ name: 'QA Newbie Item', description: 'Should be blocked until the ID review is approved.' });
+      await L.next();
+      await L.fillPhotos();
+      await L.next();
+      await L.fillPricing({ price: 300, until: a.daysFromNow(30) });
+      await L.next();
+      await L.fillLocation({});
+      await L.next();
+      await L.waitStep(5);
+      await L.next();
       await a.waitForText('Complete your ID review before creating or publishing a listing.');
     });
 
@@ -214,7 +197,7 @@ describe('Integration tests — Requirements v2 processes', () => {
     it('IT-41 owner dashboard shows earnings with deposits kept separate (FR-25)', async () => {
       await loginAs(fx.users.owner.email, 'owner');
       await a.waitForTextI('Total earnings');
-      await a.waitForTextI('Excludes deposits and processing fees');
+      await a.waitForTextI('Net rental earnings');
       await a.waitForText(fx.listings.guitar.name);
     });
 

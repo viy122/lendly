@@ -1,0 +1,4 @@
+﻿# Hosted test logins: kept out of git.
+.env.hosted
+# Test run results: large screenshots that can show personal details.
+artifacts*/

@@ -7,7 +7,7 @@ class BrowsePage {
   }
 
   get keywordInput() {
-    return $('input[aria-label="Search items"]');
+    return $('input[wire\\:model\\.live\\.debounce\\.400ms="keyword"]');
   }
 
   get listingCards() {

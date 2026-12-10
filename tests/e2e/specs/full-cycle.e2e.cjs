@@ -10,11 +10,17 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const LoginPage = require('../pages/LoginPage.cjs');
 const a = require('../support/actions.cjs');
+const L = require('../support/listing-form.cjs');
+const R = require('../support/rental-flow.cjs');
+const { ARTIFACTS, adminLogin } = require('../support/session.cjs');
 
 const RUN = Date.now().toString(36);
+// On a hosted site the members are the given demo accounts (registration, email confirmation and
+// the ID upload cannot be automated there, so ST-01 to ST-03 are not run).
+const HOSTED = !!process.env.E2E_OWNER_EMAIL;
 const PASSWORD = 'Qa-Passw0rd!2026';
-const owner = { name: `QA Owner ${RUN}`, email: `qa.owner.${RUN}@gmail.com` };
-const renter = { name: `QA Renter ${RUN}`, email: `qa.renter.${RUN}@gmail.com` };
+const owner = HOSTED ? { email: process.env.E2E_OWNER_EMAIL, password: process.env.E2E_OWNER_PASSWORD } : { name: `QA Owner ${RUN}`, email: `qa.owner.${RUN}@gmail.com`, password: PASSWORD };
+const renter = HOSTED ? { email: process.env.E2E_RENTER_EMAIL, password: process.env.E2E_RENTER_PASSWORD } : { name: `QA Renter ${RUN}`, email: `qa.renter.${RUN}@gmail.com`, password: PASSWORD };
 const ITEM = `QA Camera ${RUN}`;
 const state = {};
 const results = [];
@@ -95,7 +101,7 @@ describe('System test: full rental cycle (Requirements v2 process flow)', functi
   });
 
   after(() => {
-    const out = path.join(__dirname, '..', 'artifacts', 'full-cycle-results.json');
+    const out = path.join(ARTIFACTS, 'full-cycle-results.json');
     fs.writeFileSync(out, JSON.stringify({ run: RUN, owner, renter, item: ITEM, state, results }, null, 2));
   });
 
@@ -110,7 +116,7 @@ describe('System test: full rental cycle (Requirements v2 process flow)', functi
   it('ST-03 admin approves both members\' identity reviews (FR-39, FR-60, FR-61)', async () => {
     const ownerSubmission = submitIdentityFor(owner);
     const renterSubmission = submitIdentityFor(renter);
-    await loginAs('admin@tala.test', 'password');
+    await loginAs(adminLogin().email, adminLogin().password);
     await browser.url('/admin/identity-submissions');
     await approveIdentity(ownerSubmission);
     await browser.url('/admin/identity-submissions');
@@ -118,56 +124,29 @@ describe('System test: full rental cycle (Requirements v2 process flow)', functi
   });
 
   it('ST-04 owner sets up a GCash payment QR (FR-72)', async () => {
-    await loginAs(owner.email, PASSWORD, 'owner');
+    await loginAs(owner.email, owner.password, 'owner');
+    if (!owner.name) {
+      await browser.url('/profile');
+      owner.name = await (await $('#name')).getValue();
+    }
+    // Adds the wallet unless the account already has one (the hosted setup adds it first).
+    await R.setupWallet(owner.name);
     await browser.url('/owner/payments');
-    await a.scrollClick('button[aria-controls="owner-wallet-form"]');
-    await a.setField('#owner-payment-provider', 'gcash');
-    await a.type('#owner-payment-account-name', owner.name);
-    await a.type('#owner-payment-instructions', 'QA: scan the GCash QR and pay the full amount.');
-    await a.upload('#owner-payment-qr');
-    await browser.pause(2000);
-    const enabled = await $('input[type="checkbox"][wire\\:model="enabled"]');
-    if (!(await enabled.isSelected())) await a.scrollClick('input[type="checkbox"][wire\\:model="enabled"]');
-    await a.submitWireForm('save');
-    await a.waitForText('Payment QR settings saved.');
+    await a.waitForText('GCash');
   });
 
   it('ST-05 owner publishes a listing with photo, map pin and rates (FR-05, FR-06, FR-47)', async () => {
-    await browser.url('/owner/listings/create');
-    await a.assertNoServerError();
-    const firstCategory = await browser.execute(() => {
-      const opt = Array.from(document.querySelectorAll('#category_id option')).find((o) => o.value && o.value !== 'other');
-      return opt && opt.value;
+    await L.createListing({
+      name: ITEM, brand: 'Canon', model: 'EOS M50', price: 500, deposit: 1000, maxDays: 7, until: a.daysFromNow(30),
+      description: 'Mirrorless camera with 15-45mm kit lens, 2 batteries, charger and bag. QA run item.',
+      location: 'Nasugbu, Batangas', rules: 'Return clean. No use in rain.',
     });
-    await a.setField('#category_id', firstCategory);
-    await browser.pause(1200);
-    await a.type('#name', ITEM);
-    await a.type('#brand', 'Canon');
-    await a.type('#model', 'EOS M50');
-    await a.type('#description', 'Mirrorless camera with 15-45mm kit lens, 2 batteries, charger and bag. QA run item.');
-    await a.type('#location', 'Nasugbu, Batangas');
-    await a.type('#max_rental_duration_days', '7');
-    await a.setField('#available_from', a.daysFromNow(0));
-    await a.setField('#available_until', a.daysFromNow(30));
-    await a.type('#rental_rules', 'Return clean. No use in rain.');
-    await a.type('#price_per_day', '500');
-    await a.type('#security_deposit', '1000');
-    const map = await $('[x-ref="map"]');
-    await map.scrollIntoView({ block: 'center' });
-    await browser.pause(800);
-    await map.click();
-    await browser.pause(800);
-    await a.upload('#listing-photos');
-    await (await $('[wire\\:click^="removePendingPhoto"]')).waitForExist({ timeout: 20000 });
-    await a.submitWireForm('save');
-    await a.waitForUrl(/\/owner\/listings(\?|$)/);
-    await a.waitForText('Listing published.');
   });
 
   it('ST-06 listing is found by search and its details page opens (FR-09, FR-10)', async () => {
     await freshSession();
     await browser.url('/listings');
-    await a.type('input[aria-label="Search items"]', ITEM);
+    await a.type('input[wire\\:model\\.live\\.debounce\\.400ms="keyword"]', ITEM);
     await a.waitForText(ITEM);
     const href = await browser.execute((item) => {
       const link = Array.from(document.querySelectorAll('a[href*="/listings/"]')).find((el) => el.innerText.includes(item));
@@ -184,7 +163,7 @@ describe('System test: full rental cycle (Requirements v2 process flow)', functi
   });
 
   it('ST-07 renter requests 3 days; quote shows ₱1,500 rental fee (FR-11, FR-16)', async () => {
-    await loginAs(renter.email, PASSWORD, 'renter');
+    await loginAs(renter.email, renter.password, 'renter');
     await browser.url(`/listings/${state.listingId}`);
     await a.scrollClick('button[aria-controls="rental-request-modal"]');
     await (await $('#start_date')).waitForDisplayed({ timeout: 15000 });
@@ -200,13 +179,25 @@ describe('System test: full rental cycle (Requirements v2 process flow)', functi
   });
 
   it('ST-08 owner sends the request for agreement (FR-12)', async () => {
-    await loginAs(owner.email, PASSWORD, 'owner');
+    await loginAs(owner.email, owner.password, 'owner');
     await browser.url('/owner/rental-requests');
     await a.waitForText(ITEM);
-    await a.scrollClick('[wire\\:click^="startApproving("]');
-    await a.scrollClick('[wire\\:click^="approve("]');
-    const url = await a.waitForUrl(/\/owner\/rental-requests\/\d+\/agreement/);
-    state.requestId = Number(url.match(/rental-requests\/(\d+)/)[1]);
+    // The owner may have other pending requests: pick the one for this run's item.
+    const id = await browser.execute((item) => {
+      // A request's card is the largest ancestor of its button that holds no other request's button.
+      const sel = '[wire\\:click^="startApproving("]';
+      const idOf = (el) => el.getAttribute('wire:click').match(/\((\d+)\)/)[1];
+      const card = (el) => {
+        let node = el;
+        while (node.parentElement && Array.from(node.parentElement.querySelectorAll(sel)).every((b) => idOf(b) === idOf(el))) node = node.parentElement;
+        return node;
+      };
+      const btn = Array.from(document.querySelectorAll(sel)).find((el) => card(el).innerText.includes(item));
+      return btn ? Number(idOf(btn)) : null;
+    }, ITEM);
+    assert.ok(id, 'no pending request for the item');
+    await R.sendForAgreement(id);
+    state.requestId = id;
   });
 
   it('ST-09 owner accepts the saved rental agreement (FR-15)', async () => {
@@ -217,7 +208,7 @@ describe('System test: full rental cycle (Requirements v2 process flow)', functi
   });
 
   it('ST-10 renter accepts → one booking in Payment Pending (FR-14, FR-15, FR-40)', async () => {
-    await loginAs(renter.email, PASSWORD, 'renter');
+    await loginAs(renter.email, renter.password, 'renter');
     await browser.url(`/renter/rental-requests/${state.requestId}/agreement`);
     await a.scrollClick('form[wire\\:submit="acceptTerms"] input[type="checkbox"]');
     await a.submitWireForm('acceptTerms');
@@ -241,7 +232,7 @@ describe('System test: full rental cycle (Requirements v2 process flow)', functi
   });
 
   it('ST-12 owner confirms receipt → booking Paid with receipt (FR-73, FR-17, FR-42)', async () => {
-    await loginAs(owner.email, PASSWORD, 'owner');
+    await loginAs(owner.email, owner.password, 'owner');
     await browser.url(`/owner/rentals/${state.rentalId}`);
     await a.scrollClick('input[type="checkbox"][wire\\:model="owner_funds_received"]');
     await a.confirmDialogAction('confirmPaymentReceipt(');
@@ -261,7 +252,7 @@ describe('System test: full rental cycle (Requirements v2 process flow)', functi
   });
 
   it('ST-14 renter confirms receipt → rental Active (FR-43, FR-44)', async () => {
-    await loginAs(renter.email, PASSWORD, 'renter');
+    await loginAs(renter.email, renter.password, 'renter');
     await browser.url(`/renter/rentals/${state.rentalId}`);
     await a.clickWire('confirmPickup');
     await a.waitForText('Active');
@@ -274,7 +265,7 @@ describe('System test: full rental cycle (Requirements v2 process flow)', functi
   });
 
   it('ST-16 owner records condition and confirms return → Completed (FR-21, FR-22)', async () => {
-    await loginAs(owner.email, PASSWORD, 'owner');
+    await loginAs(owner.email, owner.password, 'owner');
     await browser.url(`/owner/rentals/${state.rentalId}`);
     await a.type('#after_notes', 'QA: returned in same condition.');
     await a.submitWireForm('recordAfterCondition');
@@ -289,7 +280,7 @@ describe('System test: full rental cycle (Requirements v2 process flow)', functi
   });
 
   it('ST-18 renter confirms receiving the deposit back (FR-82)', async () => {
-    await loginAs(renter.email, PASSWORD, 'renter');
+    await loginAs(renter.email, renter.password, 'renter');
     await browser.url(`/renter/rentals/${state.rentalId}`);
     await a.confirmDialogAction('confirmDepositReceipt');
     await browser.pause(1500);
@@ -309,7 +300,7 @@ describe('System test: full rental cycle (Requirements v2 process flow)', functi
   });
 
   it('ST-20 owner reviews the renter (FR-23)', async () => {
-    await loginAs(owner.email, PASSWORD, 'owner');
+    await loginAs(owner.email, owner.password, 'owner');
     await browser.url(`/owner/rentals/${state.rentalId}`);
     await a.setField('#renter_rating', '5');
     await a.type('#renter_comment', 'QA: on time and careful with the item.');
@@ -326,14 +317,14 @@ describe('System test: full rental cycle (Requirements v2 process flow)', functi
   });
 
   it('ST-22 renter notifications cover the key events (FR-13, FR-40, FR-87)', async () => {
-    await loginAs(renter.email, PASSWORD, 'renter');
+    await loginAs(renter.email, renter.password, 'renter');
     await browser.url('/notifications');
     for (const text of ['Booking confirmed', 'Rental is now active']) await a.waitForText(text);
   });
 
   it('ST-23 owner reopens the inspected item for new requests (FR-67, FR-08)', async () => {
-    await loginAs(owner.email, PASSWORD, 'owner');
-    await browser.url('/owner/listings');
+    await loginAs(owner.email, owner.password, 'owner');
+    await L.openMyListing(ITEM);
     // After inspection the row shows a dedicated reopen button (first) next to the availability toggle.
     const reopen = (await $$(`[wire\\:click="setAvailability(${state.listingId}, true)"]`))[0];
     await reopen.scrollIntoView({ block: 'center' });
